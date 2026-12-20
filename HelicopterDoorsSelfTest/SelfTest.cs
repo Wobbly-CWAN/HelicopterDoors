@@ -374,7 +374,7 @@ namespace HelicopterDoorsSelfTest
             uint id = d.Id; int refs0 = e.RefCount;
             Sync.HostToggle(d, 1, null);
             t0 = Now;
-            while (d.T > 0.6f && d.T < 1f && Now - t0 < 3f) yield return null; // opening from shut: T falls from 1
+            while (d.T > 0.6f && Now - t0 < 3f) yield return null; // opening from shut: T falls from 1 to about 0.6
             float tAt = d.T;
             DestroyVehicle(hB.Go);
             yield return Wait(6f);
