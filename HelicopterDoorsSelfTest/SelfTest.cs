@@ -589,12 +589,11 @@ namespace HelicopterDoorsSelfTest
             finally { DestroyTestFloor(); }
         }
 
-        private IEnumerator KindRun3Inner(Kind kind)
+        private static Vector3 _testFloorTop;
+
+        /// <summary>A clear flat test floor on a layer that ragdoll hits ignore; its top goes to _testFloorTop. On failure the check is recorded and _testFloor stays null.</summary>
+        private IEnumerator MakeTestFloor(PlayerController pc, string tag, Outcome o)
         {
-            string tag = kind.Name;
-            var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
-            Check($"{tag} B11: a local player to press with", pc && p1 != null);
-            if (!pc || p1 == null) yield break;
             DestroyTestFloor();
             int floorLayer = 0;
             foreach (var fh in Physics.RaycastAll(_home + Vector3.up * 2f, Vector3.down, 20f, ~0, QueryTriggerInteraction.Ignore).OrderBy(x => x.distance))
@@ -613,14 +612,27 @@ namespace HelicopterDoorsSelfTest
                 clearDetail = "blocked by " + string.Join(", ", hits.Take(3).Select(c => c.name));
                 fc += Vector3.up * 20f;
             }
-            Check($"{tag} B11: a clear flat test floor", clear, clearDetail);
+            Check($"{tag}: a clear flat test floor", clear, clearDetail);
             if (!clear) yield break;
             _testFloor = new GameObject("HD.TestFloor");
             _testFloor.transform.position = fc;
             _testFloor.layer = floorLayer;
             var fbox = _testFloor.AddComponent<BoxCollider>(); fbox.center = new Vector3(0f, -0.5f, 0f); fbox.size = new Vector3(40f, 1f, 40f);
+            _testFloorTop = fc;
             yield return Frames(2);
-            var ground = fc;
+            o.Ok = true;
+        }
+
+        private IEnumerator KindRun3Inner(Kind kind)
+        {
+            string tag = kind.Name;
+            var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
+            Check($"{tag} B11: a local player to press with", pc && p1 != null);
+            if (!pc || p1 == null) yield break;
+            var fo = new Outcome();
+            yield return MakeTestFloor(pc, $"{tag} B11", fo);
+            if (!fo.Ok) yield break;
+            var ground = _testFloorTop;
             var h = new Holder();
             yield return SpawnKind(kind, ground + Vector3.up * 0.05f, h);
             if (!h.Go) { Check($"{tag} B11: spawned", false); yield break; }
@@ -757,10 +769,10 @@ namespace HelicopterDoorsSelfTest
         private sealed class Rig { public GameObject Go; public HeliDoor D; }
 
         /// <summary>Spawn a helicopter of the kind on the ground near <paramref name="around"/>, wait for the door's setup, wake it and wait for the pin.</summary>
-        private static IEnumerator SpawnRig(Kind kind, Vector3 around, Rig rig, string why, Action<HawkNetworking.HawkNetworkBehaviour> onSpawn = null)
+        private static IEnumerator SpawnRig(Kind kind, Vector3 around, Rig rig, string why, Action<HawkNetworking.HawkNetworkBehaviour> onSpawn = null, Vector3? at = null)
         {
             var h = new Holder();
-            yield return SpawnKind(kind, GroundBelowPoint(GroundSpawn(around)) + Vector3.up * 0.05f, h, onSpawn);
+            yield return SpawnKind(kind, at ?? GroundBelowPoint(GroundSpawn(around)) + Vector3.up * 0.05f, h, onSpawn);
             rig.Go = h.Go;
             if (!h.Go) { Check($"{kind.Name} {why}: spawned", false); yield break; }
             var ready = new Outcome();
@@ -951,8 +963,17 @@ namespace HelicopterDoorsSelfTest
         /// <summary>C: two local players, one in each helicopter. Each keeps its own hint; player 2's pilot key and F work.</summary>
         private IEnumerator SplitRun()
         {
+            try { yield return SplitRunInner(); }
+            finally { DestroyTestFloor(); }
+        }
+
+        private IEnumerator SplitRunInner()
+        {
             var pc1 = LocalPc(); var big = new Rig(); var res = new Rig();
-            yield return SpawnRig(Fit.Big, _home + new Vector3(0f, 0f, -80f), big, "C");
+            var fo = new Outcome();
+            yield return MakeTestFloor(pc1, "C", fo);
+            if (!fo.Ok) yield break;
+            yield return SpawnRig(Fit.Big, _home + new Vector3(0f, 0f, -80f), big, "C", at: _testFloorTop + Vector3.up * 0.05f);
             yield return SpawnRig(Fit.Rescue, _home + new Vector3(30f, 0f, -80f), res, "C");
             if (!big.D || !res.D) { DestroyVehicle(big.Go); DestroyVehicle(res.Go); yield break; }
             var joined = new Outcome();
@@ -1007,10 +1028,19 @@ namespace HelicopterDoorsSelfTest
                 Check("C: player 2 is targeting Big's inside button", got.Ok);
                 if (got.Ok)
                 {
+                    var nearby2 = Nearby(pc2) as Component;
+                    bool isCap = nearby2 && nearby2.gameObject == big.D.ButtonIn.Cap.gameObject;
+                    float flat2 = Vector3.ProjectOnPlane(pc2.GetPlayerTransform().position - big.D.ButtonIn.Cap.position, Vector3.up).magnitude;
+                    string nearName = nearby2 ? nearby2.name : "none";
+                    Check("C: player 2's interactor target is Big's inside cap", isCap, $"nearby {nearName}, hips-to-cap flat {flat2:F2} m");
+                }
+                if (got.Ok && Nearby(pc2) is Component cc2 && cc2 && cc2.gameObject == big.D.ButtonIn.Cap.gameObject)
+                {
                     bool before = big.D.Closed;
+                    float flatF = Vector3.ProjectOnPlane(pc2.GetPlayerTransform().position - big.D.ButtonIn.Cap.position, Vector3.up).magnitude;
                     bool went = PressInteract(pc2);
                     yield return Wait(0.5f);
-                    Check("C: player 2's F flips Big's door", went && big.D.Closed != before, $"key {went}, closed {before} -> {big.D.Closed}, T {big.D.T:F2}, throttled {Sync.Throttled(big.D)}, hostReady {Sync.HostReady}");
+                    Check("C: player 2's F flips Big's door", went && big.D.Closed != before, $"nearby {cc2.name}, hips-to-cap flat {flatF:F2} m, key {went}, closed {before} -> {big.D.Closed}, T {big.D.T:F2}, throttled {Sync.Throttled(big.D)}, hostReady {Sync.HostReady}");
                     yield return UntilNotMoving(big.D, 4f);
                 }
             }

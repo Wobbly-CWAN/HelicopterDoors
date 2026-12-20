@@ -384,13 +384,13 @@ namespace HelicopterDoors
 
         private void FixedUpdate()
         {
-            if (!Pinned && CollidersRoot && CollidersRoot.gameObject.activeInHierarchy) _fixedCount++;
+            if (!Pinned && (!CollidersRoot || CollidersRoot.gameObject.activeInHierarchy)) _fixedCount++;
         }
 
         /// <summary>Once Colliders has been awake for 2 FixedUpdates, with all our colliders off and the Rescue box at its original centre, freeze the rigidbody's mass properties.</summary>
         private void TryPin()
         {
-            if (Pinned || !_colliderWork || !_rb || _fixedCount < 2) return;
+            if (Pinned || (!_colliderWork && ButtonIn == null && ButtonOut == null) || !_rb || _fixedCount < 2) return;
             _pinCom = _rb.centerOfMass; _pinInertia = _rb.inertiaTensor; _pinRot = _rb.inertiaTensorRotation;
             Pinned = true;
             ButtonIn?.SetCollidersEnabled(true); ButtonOut?.SetCollidersEnabled(true);
