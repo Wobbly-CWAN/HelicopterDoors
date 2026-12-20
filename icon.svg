@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Helicopter Doors: a cargo helicopter from the side, its sliding door shut, a red button beside the door. Original artwork, Wobbly-CWAN. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7DD3FC"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+    <clipPath id="frame">
+      <rect x="8" y="8" width="240" height="240" rx="48"/>
+    </clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#sky)"/>
+  <g clip-path="url(#frame)">
+    <rect x="0" y="206" width="256" height="60" fill="#4ADE80" stroke="#0B2545" stroke-width="8"/>
+  </g>
+  <g stroke="#0B2545" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <!-- rotor -->
+    <line x1="34" y1="58" x2="222" y2="58" stroke-width="9"/>
+    <line x1="128" y1="58" x2="128" y2="76"/>
+    <!-- tail boom, fin, tail rotor -->
+    <path d="M176 112 L236 100 L236 82 L248 82 L246 118 L184 140 Z" fill="#F59E0B"/>
+    <!-- skids -->
+    <line x1="52" y1="196" x2="186" y2="196" stroke-width="8"/>
+    <line x1="84" y1="170" x2="80" y2="196"/>
+    <line x1="150" y1="170" x2="154" y2="196"/>
+    <!-- body -->
+    <path d="M24 134 C24 100 58 76 100 76 L176 76 C190 76 196 84 196 96 L196 160 C196 168 190 172 182 172 L44 172 C32 172 24 164 24 152 Z" fill="#FBBF24"/>
+    <!-- cockpit window -->
+    <path d="M36 130 C38 108 54 94 72 92 L72 130 Z" fill="#BAE6FD" stroke-width="6"/>
+    <!-- shut sliding door with its rail -->
+    <rect x="110" y="94" width="64" height="62" rx="5" fill="#FEF3C7" stroke-width="6"/>
+    <line x1="142" y1="94" x2="142" y2="156" stroke-width="5"/>
+    <line x1="118" y1="126" x2="130" y2="126" stroke-width="5"/>
+  </g>
+  <!-- red button on a plate, just forward of the door -->
+  <g stroke="#0B2545" stroke-width="6">
+    <rect x="82" y="108" width="20" height="32" rx="6" fill="#F8FAFC"/>
+    <circle cx="92" cy="124" r="7" fill="#EF4444"/>
+  </g>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="none" stroke="#0B2545" stroke-width="10"/>
+</svg>
