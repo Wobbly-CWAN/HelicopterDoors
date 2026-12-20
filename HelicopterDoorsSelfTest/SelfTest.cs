@@ -596,7 +596,13 @@ namespace HelicopterDoorsSelfTest
             Check($"{tag} B11: a local player to press with", pc && p1 != null);
             if (!pc || p1 == null) yield break;
             DestroyTestFloor();
-            int floorLayer = Physics.Raycast(_home + Vector3.up * 2f, Vector3.down, out var fh, 20f, ~0, QueryTriggerInteraction.Ignore) ? fh.collider.gameObject.layer : 0;
+            int floorLayer = 0;
+            foreach (var fh in Physics.RaycastAll(_home + Vector3.up * 2f, Vector3.down, 20f, ~0, QueryTriggerInteraction.Ignore).OrderBy(x => x.distance))
+            {
+                var ln = LayerMask.LayerToName(fh.collider.gameObject.layer);
+                if (ln == "Ragdoll" || ln == "OnlyRagdoll") continue;
+                floorLayer = fh.collider.gameObject.layer; break;
+            }
             var fc = _home + new Vector3(0f, 40f, -80f);
             bool clear = false; string clearDetail = "";
             for (int tries = 0; tries < 4 && !clear; tries++)
@@ -974,9 +980,28 @@ namespace HelicopterDoorsSelfTest
             if (big.D.ButtonIn != null)
             {
                 var body = big.D.BodyTransform; var sp = Fit.Big.Inside;
-                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.40f);
+                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.65f);
                 float y = body.TransformPoint(new Vector3(0f, FloorTop(Fit.Big), 0f)).y + 0.02f;
-                PutPlayer(pc2, new Vector3(stand.x, y, stand.z), -body.TransformDirection(sp.Facing));
+                var toButton = -body.TransformDirection(sp.Facing);
+                var standFeet2 = new Vector3(stand.x, y, stand.z);
+                PutPlayer(pc2, standFeet2, toButton);
+                float tUp2 = Now; bool replaced2 = false;
+                while (Now - tUp2 < 6f)
+                {
+                    yield return new WaitForSecondsRealtime(0.25f);
+                    var rc2 = pc2.GetPlayerCharacter() ? pc2.GetPlayerCharacter().GetRagdollController() : null;
+                    if (rc2 && (!rc2.IsActiveRagdoll() || rc2.IsKnockedout())) rc2.Wakeup(true);
+                    if (pc2.GetPlayerTransform().position.y - y >= 0.35f) break;
+                    if (!replaced2 && Now - tUp2 > 3f) { replaced2 = true; PutPlayer(pc2, standFeet2, toButton); }
+                }
+                // face the button (owner: player 2 did not face it): turn the standing character toward it
+                {
+                    var hp2 = pc2.GetPlayerTransform().position;
+                    var dir = Vector3.ProjectOnPlane(big.D.ButtonIn.Cap.position - hp2, Vector3.up);
+                    if (dir.sqrMagnitude > 1e-4f) PutPlayer(pc2, new Vector3(hp2.x, y, hp2.z), dir);
+                    yield return Wait(0.3f);
+                    Row("C", $"player 2 hips {V(pc2.GetPlayerTransform().position)}, forward {V(pc2.GetPlayerTransform().forward)}, to button {V(dir.normalized)}");
+                }
                 var got = new Outcome();
                 yield return Targeted(big.D.ButtonIn.Interactable, p2, pc2, 8f, got);
                 Check("C: player 2 is targeting Big's inside button", got.Ok);
