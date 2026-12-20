@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- In-game test for Helicopter Doors. Never released. Build and run with HelicopterDoorsSelfTest/run.sh. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>HelicopterDoorsSelfTest</AssemblyName>
+    <RootNamespace>HelicopterDoorsSelfTest</RootNamespace>
+    <Product>HelicopterDoorsSelfTest</Product>
+    <Version>0.0.1</Version>
+    <BepInExPluginGuid>cwan.helicopterdoorsselftest</BepInExPluginGuid>
+    <!-- Game files to compile against (read only): pass -p:WobblyLifeDir=<a Steam game copy with Wobbly Life_Data>. -->
+    <GameManaged>$(WobblyLifeDir)/Wobbly Life_Data/Managed</GameManaged>
+    <!-- The ModdingToolkit.Testing.dll built against the toolkit under test: -p:KitDll=<path>. -->
+    <ToolkitVersion Condition="'$(ToolkitVersion)' == ''">0.4.7</ToolkitVersion>
+    <NoWarn>$(NoWarn);BepInEx001</NoWarn>
+  </PropertyGroup>
+
+  <Target Name="NeedInputs" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(WobblyLifeDir)' == ''" Text="Pass -p:WobblyLifeDir=&lt;game copy&gt; (a copy with Wobbly Life_Data)." />
+    <Error Condition="'$(KitDll)' == ''" Text="Pass -p:KitDll=&lt;ModdingToolkit.Testing.dll&gt;." />
+  </Target>
+  <ItemGroup>
+    <PackageReference Include="WobblyCWAN.ModdingToolkit" Version="$(ToolkitVersion)" />
+    <PackageReference Include="BepInEx.PluginInfoProps" Version="2.1.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" ExcludeAssets="runtime" />
+    <Reference Include="ModdingToolkit.Testing" HintPath="$(KitDll)" Private="false" />
+    <Reference Include="HelicopterDoors" HintPath="../HelicopterDoors/bin/Release/net472/HelicopterDoors.dll" Private="false" />
+    <Reference Include="Game" HintPath="$(GameManaged)/Game.dll" Private="false" Publicize="true" />
+    <Reference Include="Utils" HintPath="$(GameManaged)/Utils.dll" Private="false" Publicize="true" />
+    <Reference Include="HawkNetworking" HintPath="$(GameManaged)/HawkNetworking.dll" Private="false" Publicize="true" />
+    <Reference Include="Rewired_Core" HintPath="$(GameManaged)/Rewired_Core.dll" Private="false" />
+    <Reference Include="FMODUnity" HintPath="$(GameManaged)/FMODUnity.dll" Private="false" />
+    <Reference Include="SimpleLUT" HintPath="$(GameManaged)/SimpleLUT.dll" Private="false" />
+    <Reference Include="Unity.Addressables" HintPath="$(GameManaged)/Unity.Addressables.dll" Private="false" />
+    <Reference Include="Unity.ResourceManager" HintPath="$(GameManaged)/Unity.ResourceManager.dll" Private="false" />
+  </ItemGroup>
+</Project>
