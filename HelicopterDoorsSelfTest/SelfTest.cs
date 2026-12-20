@@ -79,6 +79,9 @@ namespace HelicopterDoorsSelfTest
             yield return Guard("Rescue colliders and motion", KindRun2(Fit.Rescue), 600);
             yield return Guard("Big buttons", KindRun3(Fit.Big), 600);
             yield return Guard("Rescue buttons", KindRun3(Fit.Rescue), 600);
+            yield return Guard("Big sync", KindRun4(Fit.Big), 600);
+            yield return Guard("Rescue sync", KindRun4(Fit.Rescue), 600);
+            yield return Guard("split-screen", SplitRun(), 600);
         }
 
         private static Vector3 _home;
@@ -705,6 +708,258 @@ namespace HelicopterDoorsSelfTest
         private static Vector3 GroundBelowPoint(Vector3 p)
         {
             return Physics.Raycast(p + Vector3.up * 2f, Vector3.down, out var hit, 20f, ~0, QueryTriggerInteraction.Ignore) ? hit.point : p - Vector3.up * 1.5f;
+        }
+
+        // ================================================================== stage 4: sync, pilot, replacement, late join (B14, B15, B17) and split-screen (C)
+
+        private static readonly MethodInfo RequestExitMethod = AccessTools.Method(typeof(PlayerControllerInteractor), "RequestExit", new[] { typeof(IActionEnterExitInteract) });
+
+        private sealed class Rig { public GameObject Go; public HeliDoor D; }
+
+        /// <summary>Spawn a helicopter of the kind on the ground near <paramref name="around"/>, wait for the door's setup, wake it and wait for the pin.</summary>
+        private static IEnumerator SpawnRig(Kind kind, Vector3 around, Rig rig, string why, Action<HawkNetworking.HawkNetworkBehaviour> onSpawn = null)
+        {
+            var h = new Holder();
+            yield return SpawnKind(kind, GroundBelowPoint(GroundSpawn(around)) + Vector3.up * 0.05f, h, onSpawn);
+            rig.Go = h.Go;
+            if (!h.Go) { Check($"{kind.Name} {why}: spawned", false); yield break; }
+            var ready = new Outcome();
+            yield return WaitReady(h.Go, ready);
+            rig.D = h.Go.GetComponent<HeliDoor>();
+            if (!ready.Ok) { Check($"{kind.Name} {why}: set up", false); yield break; }
+            Wake(h.Go);
+            yield return WaitPinned(rig.D, 10f);
+        }
+
+        private static ActionEnterExitInteract SeatOf(HeliDoor d) => Traverse.Create(d.Vehicle).Field("actionInteract").GetValue<ActionEnterExitInteract>();
+
+        /// <summary>The interactor's private RequestEnter on the helicopter's driver seat; waits up to 5 s for the player to be the driver.</summary>
+        private static IEnumerator SeatPlayer(PlayerController pc, HeliDoor d, Outcome o)
+        {
+            o.Ok = false;
+            var act = SeatOf(d);
+            if (!act) yield break;
+            PutPlayer(pc, d.transform.position + d.transform.right * 4f + Vector3.up * 0.3f, -d.transform.right);
+            yield return Frames(5);
+            try { RequestEnterMethod.Invoke(pc.GetPlayerControllerInteractor(), new object[] { act }); } catch (Exception e) { Row("err", "seat: " + e.GetType().Name + " " + e.Message); yield break; }
+            float t0 = Now;
+            while (Now - t0 < 5f && d.Vehicle.GetDriverPlayerController() != pc) yield return null;
+            o.Ok = d.Vehicle.GetDriverPlayerController() == pc;
+            yield return Frames(5);
+        }
+
+        private static IEnumerator Unseat(PlayerController pc, HeliDoor d)
+        {
+            try { RequestExitMethod.Invoke(pc.GetPlayerControllerInteractor(), new object[] { SeatOf(d) }); } catch (Exception e) { Row("err", "unseat: " + e.GetType().Name + " " + e.Message); }
+            float t0 = Now;
+            while (Now - t0 < 5f && d && d.Vehicle.GetDriverPlayerController() == pc) yield return null;
+            yield return Frames(5);
+        }
+
+        private static List<InputHintData> Hints(PlayerController pc)
+        {
+            var ih = pc.GetPlayerControllerInputHint();
+            return ih ? Traverse.Create(ih).Field("validActiveHints").GetValue<List<InputHintData>>() ?? new List<InputHintData>() : new List<InputHintData>();
+        }
+
+        private static InputHintData OurHint(PlayerController pc, HeliDoor d) => Hints(pc).FirstOrDefault(x => ReferenceEquals(x.handle, d) && x.actionName == "Vehicle_Special_1");
+
+        private static bool ActionMapEnabled(PlayerController pc, string action)
+        {
+            var ih = pc.GetPlayerControllerInputHint();
+            var rp = ih ? Traverse.Create(ih).Field("player").GetValue<Rewired.Player>() : null;
+            if (rp == null) return false;
+            int id = Rewired.ReInput.mapping.GetActionId(action);
+            foreach (var m in rp.controllers.maps.GetAllMaps())
+                if (m.enabled && m.ContainsAction(id)) return true;
+            return false;
+        }
+
+        private IEnumerator KindRun4(Kind kind)
+        {
+            string tag = kind.Name;
+            var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
+            Check($"{tag} B14: a local player", pc && p1 != null);
+            if (!pc || p1 == null) yield break;
+
+            // B14: the pilot's action
+            var rig = new Rig();
+            yield return SpawnRig(kind, _home + new Vector3(0f, 0f, -80f), rig, "B14");
+            if (!rig.D || !rig.D.Pinned) { DestroyVehicle(rig.Go); yield break; }
+            var d = rig.D;
+            Check($"{tag} B14: buttons are shown with the mod on the host (offline)", d.ButtonIn != null && d.ButtonIn.Root.activeSelf && d.ButtonOut != null && d.ButtonOut.Root.activeSelf);
+            var seated = new Outcome();
+            yield return SeatPlayer(pc, d, seated);
+            if (!seated.Ok) Skip($"{tag} B14: pilot checks", "the player did not take the driver's seat in 5 s");
+            else
+            {
+                yield return Wait(0.5f);
+                var hint = OurHint(pc, d);
+                Check($"{tag} B14: the driver's hint is ours: 'Close door' on Vehicle_Special_1", hint != null && hint.hintText == "Close door", hint != null ? hint.hintText : "none");
+                Check($"{tag} B14: the Rewired map holding Vehicle_Special_1 is enabled", ActionMapEnabled(pc, "Vehicle_Special_1"));
+                Sync.RequestToggle(d, 0, p1);
+                yield return Frames(3);
+                Check($"{tag} B14: the pilot key flips the state, the hint turns to 'Open door'", d.Closed && OurHint(pc, d)?.hintText == "Open door", $"closed {d.Closed}, hint {OurHint(pc, d)?.hintText}");
+                yield return UntilNotMoving(d, 4f);
+                yield return Unseat(pc, d);
+                yield return Wait(0.5f);
+                Check($"{tag} B14: leaving the seat removes the hint", OurHint(pc, d) == null);
+            }
+            PutPlayer(pc, _home, Vector3.forward);
+            DestroyVehicle(rig.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+
+            // B15a: replacement at rest, the new copy already set up
+            var b = new Rig(); var c = new Rig();
+            yield return SpawnRig(kind, _home + new Vector3(0f, 0f, -80f), b, "B15a old");
+            yield return SpawnRig(kind, _home + new Vector3(25f, 0f, -80f), c, "B15a new");
+            if (b.D && c.D)
+            {
+                var wdo = b.Go.GetComponent<WorldDynamicObject>();
+                Check($"{tag} B15a: the helicopter has a WorldDynamicObject", wdo);
+                if (wdo)
+                {
+                    b.D.SetClosed(true, false);
+                    yield return Frames(2);
+                    try { wdo.OnReplacement(c.D.Vehicle.networkObject); } catch (Exception e) { Row("err", "replace: " + e); }
+                    yield return Frames(3);
+                    Check($"{tag} B15a: the new copy is closed at T 1, not moving", c.D.Closed && Mathf.Approximately(c.D.T, 1f) && !c.D.Moving, $"closed {c.D.Closed} T {c.D.T:F2} moving {c.D.Moving}");
+                    Check($"{tag} B15a: the old copy is inactive", !b.Go.activeInHierarchy);
+                }
+            }
+            DestroyVehicle(b.Go); DestroyVehicle(c.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+
+            // B15b: mid-slide, the new copy not set up yet
+            var b2 = new Rig();
+            yield return SpawnRig(kind, _home + new Vector3(0f, 0f, -80f), b2, "B15b old");
+            if (b2.D)
+            {
+                var wdo = b2.Go.GetComponent<WorldDynamicObject>();
+                if (!wdo) Check($"{tag} B15b: the helicopter has a WorldDynamicObject", false);
+                else
+                {
+                    Sync.HostToggle(b2.D, 1, null);
+                    float stamp = Sync.LastToggle[b2.D.Id];
+                    float tCall = -1f; uint newId = 0; bool pendingOk = false; (bool Closed, float T) pend = default;
+                    var c2 = new Rig();
+                    yield return WaitFor(() => b2.D.T >= 0.2f, 3f);
+                    yield return SpawnRig(kind, _home + new Vector3(25f, 0f, -80f), c2, "B15b new", nb =>
+                    {
+                        tCall = b2.D.T;
+                        newId = nb.networkObject.GetNetworkID();
+                        wdo.OnReplacement(nb.networkObject);
+                        pendingOk = Sync.Pending.TryGetValue(newId, out pend);
+                    });
+                    Check($"{tag} B15b: called mid-slide (T {tCall:F2}) and Pending held the motion", tCall > 0.05f && tCall < 0.97f && pendingOk && pend.Closed && Mathf.Abs(pend.T - tCall) < 0.05f,
+                        $"T at call {tCall:F2}, pending {pendingOk} {pend.Closed} {pend.T:F2}");
+                    if (c2.D)
+                    {
+                        Check($"{tag} B15b: the new copy took the motion on and was still moving, its T near the old one's", c2.D.Closed && Mathf.Abs(c2.D.T - tCall) < 0.25f, $"C T {c2.D.T:F2}, closed {c2.D.Closed}, moving {c2.D.Moving}, old call T {tCall:F2}");
+                        Check($"{tag} B15b: the throttle stamp carried over", Sync.LastToggle.TryGetValue(c2.D.Id, out var s2) && Mathf.Approximately(s2, stamp), $"{(Sync.LastToggle.TryGetValue(c2.D.Id, out var s3) ? s3.ToString("F2") : "none")} vs {stamp:F2}");
+                        bool wasClosed = c2.D.Closed;
+                        Sync.HostToggle(c2.D, 1, null);
+                        Check($"{tag} B15b: a toggle right after is dropped by the throttle", c2.D.Closed == wasClosed);
+                        yield return UntilNotMoving(c2.D, 3f);
+                        Check($"{tag} B15b: the new copy reaches T 1", Mathf.Approximately(c2.D.T, 1f), $"T {c2.D.T:F2}");
+                    }
+                    Sync.Pending.Remove(newId);
+                    DestroyVehicle(c2.Go);
+                }
+            }
+            DestroyVehicle(b2.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+
+            // B17: late join through the in-process seams
+            var l = new Rig();
+            yield return SpawnRig(kind, _home + new Vector3(0f, 0f, -80f), l, "B17");
+            if (l.D)
+            {
+                l.D.SetClosed(true, false);
+                const uint Fake = 4000000000u;
+                using (var ms = new MemoryStream())
+                {
+                    using (var w = new BinaryWriter(ms)) Sync.WriteSnapshot(w, new[] { l.D.Id, Fake });
+                    ms.Position = 0;
+                    using (var r = new BinaryReader(ms)) Sync.ApplySnapshot(r);
+                }
+                Check($"{tag} B17: a snapshot keeps a known door closed and parks an unknown id", l.D.Closed && Mathf.Approximately(l.D.T, 1f) && Sync.Pending.TryGetValue(Fake, out var fp) && fp.Closed && Mathf.Approximately(fp.T, 1f));
+                Sync.Pending.Remove(Fake);
+                using (var ms = new MemoryStream())
+                {
+                    using (var w = new BinaryWriter(ms)) Sync.WriteState(w, l.D.Id, false, true, 1, 0f);
+                    ms.Position = 0;
+                    using (var r = new BinaryReader(ms)) Sync.ApplyState(r);
+                }
+                yield return Frames(3);
+                Check($"{tag} B17: a state message opens it with motion", !l.D.Closed && l.D.T < 1f && l.D.Moving, $"closed {l.D.Closed} T {l.D.T:F2} moving {l.D.Moving}");
+                yield return UntilNotMoving(l.D, 3f);
+                var dd = new Rig();
+                yield return SpawnRig(kind, _home + new Vector3(25f, 0f, -80f), dd, "B17 D", nb => { Sync.Pending[nb.networkObject.GetNetworkID()] = (true, 1f); });
+                Check($"{tag} B17: a helicopter spawned with a pending closed state starts closed without animating", dd.D && dd.D.Closed && Mathf.Approximately(dd.D.T, 1f) && !dd.D.Moving, dd.D ? $"closed {dd.D.Closed} T {dd.D.T:F2}" : "no door");
+                DestroyVehicle(dd.Go);
+            }
+            DestroyVehicle(l.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+        }
+
+        /// <summary>C: two local players, one in each helicopter. Each keeps its own hint; player 2's pilot key and F work.</summary>
+        private IEnumerator SplitRun()
+        {
+            var pc1 = LocalPc(); var big = new Rig(); var res = new Rig();
+            yield return SpawnRig(Fit.Big, _home + new Vector3(0f, 0f, -80f), big, "C");
+            yield return SpawnRig(Fit.Rescue, _home + new Vector3(30f, 0f, -80f), res, "C");
+            if (!big.D || !res.D) { DestroyVehicle(big.Go); DestroyVehicle(res.Go); yield break; }
+            var joined = new Outcome();
+            yield return JoinLocalPlayer(joined);
+            Check("C: a second local player joined", joined.Ok);
+            var pc2 = LastJoined;
+            if (!joined.Ok || !pc2) { yield return DropJoinedPlayers(); DestroyVehicle(big.Go); DestroyVehicle(res.Go); yield break; }
+            var p2 = Net.PlayerFor(pc2);
+            var s1 = new Outcome(); var s2 = new Outcome();
+            yield return SeatPlayer(pc1, big.D, s1);
+            yield return SeatPlayer(pc2, res.D, s2);
+            if (!s1.Ok || !s2.Ok) Skip("C: split-screen pilot checks", $"seating failed (player 1 {s1.Ok}, player 2 {s2.Ok})");
+            else
+            {
+                yield return Wait(0.5f);
+                Check("C: each player's hint component holds only its own helicopter's hint",
+                    OurHint(pc1, big.D) != null && OurHint(pc1, res.D) == null && OurHint(pc2, res.D) != null && OurHint(pc2, big.D) == null);
+                Sync.RequestToggle(res.D, 0, p2);
+                yield return Frames(3);
+                Check("C: player 2's pilot key closes the Rescue only", res.D.Closed && !big.D.Closed && OurHint(pc2, res.D)?.hintText == "Open door" && OurHint(pc1, big.D)?.hintText == "Close door");
+                yield return UntilNotMoving(res.D, 4f);
+                yield return Unseat(pc2, res.D);
+            }
+            // F for player 2 on Big's inside button
+            if (big.D.ButtonIn != null)
+            {
+                var body = big.D.BodyTransform; var sp = Fit.Big.Inside;
+                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.40f);
+                float y = body.TransformPoint(new Vector3(0f, FloorTop(Fit.Big), 0f)).y + 0.02f;
+                PutPlayer(pc2, new Vector3(stand.x, y, stand.z), -body.TransformDirection(sp.Facing));
+                var got = new Outcome();
+                yield return Targeted(big.D.ButtonIn.Interactable, p2, pc2, 8f, got);
+                Check("C: player 2 is targeting Big's inside button", got.Ok);
+                if (got.Ok)
+                {
+                    bool before = big.D.Closed;
+                    bool went = PressInteract(pc2);
+                    yield return Frames(2);
+                    Check("C: player 2's F flips Big's door", went && big.D.Closed != before, $"key {went}, closed {before} -> {big.D.Closed}");
+                    yield return UntilNotMoving(big.D, 4f);
+                }
+            }
+            yield return Unseat(pc1, big.D);
+            PutPlayer(pc1, _home, Vector3.forward);
+            yield return DropJoinedPlayers();
+            DestroyVehicle(big.Go); DestroyVehicle(res.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
         }
 
         // ================================================================== pictures

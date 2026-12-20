@@ -56,6 +56,14 @@ namespace HelicopterDoors
         internal DoorButton ButtonOut { get; private set; }
         private bool _buttonsBuilt;
 
+        // pilot hint, hooks, host-without-the-mod
+        private PlayerController _hintDriver;
+        private bool _hooked;
+        private WorldDynamicObject _wdo;
+        private float _nextCheck;
+        private bool _lastHostReady;
+        private bool _hostless;
+
         // tween and sound
         internal Mesh TweenMesh { get; private set; }
         private byte[] _scratch;
@@ -132,7 +140,92 @@ namespace HelicopterDoors
             Sync.Register(this); _registered = true;
             Ready = true;
             ApplyPose();
+            Hook();
             if (Sync.Pending.TryGetValue(Id, out var p)) { Sync.Pending.Remove(Id); SetMotion(p.Closed, p.T); }
+        }
+
+        // ------------------------------------------------------------------ hooks and the pilot's action
+
+        private void Hook()
+        {
+            if (Vehicle) { Vehicle.onPlayerDriverChanged += OnDriverChanged; _hooked = true; }
+            _wdo = GetComponent<WorldDynamicObject>();
+            if (_wdo) _wdo.onReplacement += OnReplacement;
+            _lastHostReady = Sync.HostReady;
+            if (Vehicle) { var drv = Vehicle.GetDriverPlayerController(); if (drv && drv.IsLocal() && _lastHostReady) AddHint(drv); }
+        }
+
+        private void Unhook()
+        {
+            if (_hooked && Vehicle) Vehicle.onPlayerDriverChanged -= OnDriverChanged;
+            _hooked = false;
+            if (_wdo) _wdo.onReplacement -= OnReplacement;
+            _wdo = null;
+        }
+
+        private void OnDriverChanged(ActionEnterExitInteract actionInteract, PlayerController previous, PlayerController current)
+        {
+            if (previous && previous.IsLocal()) RemoveHint(previous);
+            if (current && current.IsLocal() && Sync.HostReady && Ready && !_hostless) AddHint(current);
+        }
+
+        private void AddHint(PlayerController pc)
+        {
+            ModSafe.Run(Plugin.Instance, "pilot hint", () =>
+            {
+                var hint = pc.GetPlayerControllerInputHint();
+                if (!hint) return;
+                hint.AddHint(this, "Vehicle_Special_1", Closed ? "Open door" : "Close door", OnPilotKey, -1);
+                _hintDriver = pc;
+            });
+        }
+
+        private void RemoveHint(PlayerController pc)
+        {
+            ModSafe.Run(Plugin.Instance, "pilot hint", () =>
+            {
+                var hint = pc ? pc.GetPlayerControllerInputHint() : null;
+                if (hint) hint.RemoveHint(this, "Vehicle_Special_1");
+            });
+            if (_hintDriver == pc) _hintDriver = null;
+        }
+
+        /// <summary>The hint text follows the door state; AddHint on the same handle updates in place.</summary>
+        private void RefreshHint()
+        {
+            if (_hintDriver) AddHint(_hintDriver);
+        }
+
+        private void OnPilotKey(InputHintData data, Rewired.Player player)
+        {
+            if (!player.GetButtonDown(data.actionName)) return;
+            var drv = Vehicle ? Vehicle.GetDriverPlayerController() : null;
+            if (drv) Sync.RequestToggle(this, 0, Net.PlayerFor(drv));
+        }
+
+        private void OnReplacement(HawkNetworkObject repl) => Sync.OnReplacement(this, repl);
+
+        /// <summary>Once a second: the host-without-the-mod state and the pilot hint following HostReady.</summary>
+        private void CheckHost()
+        {
+            bool ready = Sync.HostReady;
+            bool hostless = Net.IsOnlineClient && !Net.HostHasMod(MyPluginInfo.PLUGIN_GUID);
+            if (hostless != _hostless)
+            {
+                _hostless = hostless;
+                if (ButtonIn != null) ButtonIn.Root.SetActive(!hostless);
+                if (ButtonOut != null) ButtonOut.Root.SetActive(!hostless);
+                if (hostless && Closed) SetClosed(false, false);
+            }
+            if (ready != _lastHostReady)
+            {
+                _lastHostReady = ready;
+                var drv = Vehicle ? Vehicle.GetDriverPlayerController() : null;
+                if (drv && drv.IsLocal())
+                {
+                    if (ready && !_hostless) AddHint(drv); else RemoveHint(drv);
+                }
+            }
         }
 
         private void TryBuildButtons()
@@ -144,6 +237,7 @@ namespace HelicopterDoors
                 ButtonIn = DoorButton.Build(this, Kind.Inside, 1);
                 ButtonOut = DoorButton.Build(this, Kind.Outside, 2);
                 if (Pinned) { ButtonIn.SetCollidersEnabled(true); ButtonOut.SetCollidersEnabled(true); WritePin(); }
+                if (_hostless) { ButtonIn.Root.SetActive(false); ButtonOut.Root.SetActive(false); }
             }
             catch (Exception e) { LogOnce("buttons-" + Kind.Name, $"{Kind.Name}: door buttons failed: {e.GetType().Name}: {e.Message}"); }
         }
@@ -316,10 +410,11 @@ namespace HelicopterDoors
         {
             if (!Ready || closed == Closed) return;
             Closed = closed;
-            if (!animate) { T = closed ? 1f : 0f; Moving = false; ApplyPose(); return; }
+            if (!animate) { T = closed ? 1f : 0f; Moving = false; ApplyPose(); RefreshHint(); return; }
             Moving = true;
             ApplyPose(); // the Big collider switches on (closing) or off (opening) in this frame
             StartSound();
+            RefreshHint();
         }
 
         /// <summary>A replacement or a late state that carries the motion on: target and clock.</summary>
@@ -328,6 +423,7 @@ namespace HelicopterDoors
             if (!Ready) return;
             Closed = closed; T = Mathf.Clamp01(t);
             ApplyPose();
+            RefreshHint();
             if (Mathf.Approximately(T, closed ? 1f : 0f)) { Moving = false; return; }
             Moving = true;
             StartSound();
@@ -338,6 +434,7 @@ namespace HelicopterDoors
             if (!Ready) return;
             if (!_buttonsBuilt) TryBuildButtons();
             if (!Pinned) TryPin();
+            if (Time.unscaledTime >= _nextCheck) { _nextCheck = Time.unscaledTime + 1f; CheckHost(); }
             float target = Closed ? 1f : 0f;
             if (!Mathf.Approximately(T, target))
             {
@@ -386,11 +483,17 @@ namespace HelicopterDoors
 
         // ------------------------------------------------------------------ lifetime
 
-        private void OnDisable() { StopSound(false); }
+        private void OnDisable()
+        {
+            StopSound(false);
+            if (_hintDriver) RemoveHint(_hintDriver);
+        }
 
         private void OnDestroy()
         {
             StopSound(false);
+            if (_hintDriver) RemoveHint(_hintDriver);
+            Unhook();
             if (_registered) { Sync.Unregister(this); _registered = false; }
             if (Entry != null) { DoorMeshes.Release(Entry); Entry = null; }
             if (TweenMesh) Destroy(TweenMesh);
