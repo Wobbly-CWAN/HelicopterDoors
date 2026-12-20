@@ -670,6 +670,16 @@ namespace HelicopterDoorsSelfTest
                 else y += 0.02f;
                 PutPlayer(pc, new Vector3(stand.x, y, stand.z), -body.TransformDirection(sp.Facing));
                 var got = new Outcome();
+                var standFeet = new Vector3(stand.x, y, stand.z);
+                float tUp = Now; bool replaced = false;
+                while (Now - tUp < 6f)
+                {
+                    yield return new WaitForSecondsRealtime(0.25f);
+                    var rc0 = pc.GetPlayerCharacter() ? pc.GetPlayerCharacter().GetRagdollController() : null;
+                    if (rc0 && (!rc0.IsActiveRagdoll() || rc0.IsKnockedout())) rc0.Wakeup(true);
+                    if (pc.GetPlayerTransform().position.y - y >= 0.35f) break;
+                    if (!replaced && Now - tUp > 3f) { replaced = true; PutPlayer(pc, standFeet, -body.TransformDirection(sp.Facing)); }
+                }
                 yield return Targeted(b.Interactable, p1, pc, 8f, got);
                 var hp = pc.GetPlayerTransform().position;
                 float flat = new Vector2(hp.x - b.Cap.position.x, hp.z - b.Cap.position.z).magnitude;
