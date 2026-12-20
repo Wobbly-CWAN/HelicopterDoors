@@ -663,7 +663,7 @@ namespace HelicopterDoorsSelfTest
             for (int i = 0; i < 2; i++)
             {
                 var b = btns[i]; var sp = specs[i];
-                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.40f);
+                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * (i == 0 ? 0.40f : 0.65f));
                 float y;
                 if (i == 0) y = body.TransformPoint(new Vector3(0f, FloorTop(kind), 0f)).y + 0.02f;
                 else if (!GroundBelow(stand + Vector3.up * 0.5f, d.transform, out y)) { Check($"{tag} B13 {names[i]}: ground found below the standing spot", false); continue; }
@@ -683,7 +683,7 @@ namespace HelicopterDoorsSelfTest
                 yield return Targeted(b.Interactable, p1, pc, 8f, got);
                 var hp = pc.GetPlayerTransform().position;
                 float flat = new Vector2(hp.x - b.Cap.position.x, hp.z - b.Cap.position.z).magnitude;
-                Check($"{tag} B13 {names[i]}: standing beside it, F targets it", got.Ok, $"flat {flat:F2} m, hips {hp.y - y:F2} m up, nearby {(Nearby(pc) is Component nc && nc ? nc.gameObject.name : "none")}");
+                Check($"{tag} B13 {names[i]}: standing beside it, F targets it", got.Ok, $"flat {flat:F2} m, hips {hp.y - y:F2} m up, body-local hips {V(body.InverseTransformPoint(hp))}, nearby {(Nearby(pc) is Component nc && nc ? nc.gameObject.name : "none")}");
                 if (!got.Ok) continue;
                 bool isCap = Nearby(pc) is Component c2 && c2 && c2.gameObject == b.Cap.gameObject;
                 Check($"{tag} B13 {names[i]}: the interactor's target is the cap", isCap);
