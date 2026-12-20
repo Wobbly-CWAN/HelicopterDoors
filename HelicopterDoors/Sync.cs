@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using ModdingToolkit;
 using UnityEngine;
 
 namespace HelicopterDoors
@@ -21,6 +22,16 @@ namespace HelicopterDoors
         private const float ThrottleSeconds = 1.0f, GrabCooldownSeconds = 2.0f;
 
         internal static void Init(Plugin mod) { }
+
+        /// <summary>This machine is the authority, or the host has the mod.</summary>
+        internal static bool HostReady => Net.IsAuthority || Net.HostHasMod(MyPluginInfo.PLUGIN_GUID);
+
+        /// <summary>Ask for a toggle. Step 4: only the authority path (offline and host); the message to the host comes with step 5.</summary>
+        internal static void RequestToggle(HeliDoor door, int source, ModPlayer player)
+        {
+            if (!door) return;
+            if (Net.IsAuthority) HostToggle(door, source, player != null ? player.GameController as PlayerController : null);
+        }
 
         internal static void Register(HeliDoor d) { Registry[d.Id] = d; }
 
@@ -45,7 +56,8 @@ namespace HelicopterDoors
             if (!door || Throttled(door)) return;
             LastToggle[door.Id] = Time.time;
             door.SetClosed(!door.Closed, true);
-            // Step 4 adds the button press; step 5 sends the State message to the clients.
+            door.PressButton(source);
+            // Step 5 sends the State message to the clients.
         }
     }
 }

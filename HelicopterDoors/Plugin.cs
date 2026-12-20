@@ -64,6 +64,8 @@ namespace HelicopterDoors
             try { EasyGrabOverrideRef = AccessTools.FieldRefAccess<EasyPlayerGrab, Transform>("overrideEasyGrabTransform"); }
             catch (Exception e) { log.LogWarning($"EasyPlayerGrab's override can't be read; the button copies lose that component ({e.GetType().Name}: {e.Message})"); }
 
+            DoorButton.LoadArt(mod);
+
             if (!ModInteract.Available)
             {
                 log.LogWarning("Helicopter Doors: F on the door buttons is off on this game version; grab and the pilot key still work.");

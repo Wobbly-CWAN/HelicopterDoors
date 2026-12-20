@@ -51,6 +51,11 @@ namespace HelicopterDoors
         private Quaternion _pinRot;
         private bool _colliderWork;
 
+        // buttons
+        internal DoorButton ButtonIn { get; private set; }
+        internal DoorButton ButtonOut { get; private set; }
+        private bool _buttonsBuilt;
+
         // tween and sound
         internal Mesh TweenMesh { get; private set; }
         private byte[] _scratch;
@@ -121,11 +126,33 @@ namespace HelicopterDoors
             _rb = GetComponent<Rigidbody>();
             SetupColliders(body);
 
+            TryBuildButtons();
+
             Id = Vehicle && Vehicle.networkObject != null ? Vehicle.networkObject.GetNetworkID() : 0u;
             Sync.Register(this); _registered = true;
             Ready = true;
             ApplyPose();
             if (Sync.Pending.TryGetValue(Id, out var p)) { Sync.Pending.Remove(Id); SetMotion(p.Closed, p.T); }
+        }
+
+        private void TryBuildButtons()
+        {
+            if (_buttonsBuilt || !DoorButton.ArtReady || !_bodyMf) return;
+            _buttonsBuilt = true;
+            try
+            {
+                ButtonIn = DoorButton.Build(this, Kind.Inside, 1);
+                ButtonOut = DoorButton.Build(this, Kind.Outside, 2);
+                if (Pinned) { ButtonIn.SetCollidersEnabled(true); ButtonOut.SetCollidersEnabled(true); WritePin(); }
+            }
+            catch (Exception e) { LogOnce("buttons-" + Kind.Name, $"{Kind.Name}: door buttons failed: {e.GetType().Name}: {e.Message}"); }
+        }
+
+        /// <summary>The press animation and sound on the button a state change came from (source 1 inside, 2 outside).</summary>
+        internal void PressButton(int source)
+        {
+            var b = source == 1 ? ButtonIn : source == 2 ? ButtonOut : null;
+            if (b != null) b.PlayPress();
         }
 
         private GameObject NewPart(string name, Transform body, Mesh mesh)
@@ -272,6 +299,7 @@ namespace HelicopterDoors
             if (Pinned || !_colliderWork || !_rb || _fixedCount < 2) return;
             _pinCom = _rb.centerOfMass; _pinInertia = _rb.inertiaTensor; _pinRot = _rb.inertiaTensorRotation;
             Pinned = true;
+            ButtonIn?.SetCollidersEnabled(true); ButtonOut?.SetCollidersEnabled(true);
             ApplyPose();
         }
 
@@ -308,6 +336,7 @@ namespace HelicopterDoors
         private void Update()
         {
             if (!Ready) return;
+            if (!_buttonsBuilt) TryBuildButtons();
             if (!Pinned) TryPin();
             float target = Closed ? 1f : 0f;
             if (!Mathf.Approximately(T, target))
@@ -365,6 +394,7 @@ namespace HelicopterDoors
             if (_registered) { Sync.Unregister(this); _registered = false; }
             if (Entry != null) { DoorMeshes.Release(Entry); Entry = null; }
             if (TweenMesh) Destroy(TweenMesh);
+            ButtonIn?.Dispose(); ButtonOut?.Dispose();
             Ready = false;
         }
     }

@@ -5,6 +5,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using BepInEx;
 using HarmonyLib;
 using HelicopterDoors;
@@ -76,6 +77,8 @@ namespace HelicopterDoorsSelfTest
             yield return Guard("Rescue", KindRun(Fit.Rescue, _home + Vector3.up * 30f + Vector3.forward * 150f), 500);
             yield return Guard("Big colliders and motion", KindRun2(Fit.Big), 600);
             yield return Guard("Rescue colliders and motion", KindRun2(Fit.Rescue), 600);
+            yield return Guard("Big buttons", KindRun3(Fit.Big), 600);
+            yield return Guard("Rescue buttons", KindRun3(Fit.Rescue), 600);
         }
 
         private static Vector3 _home;
@@ -202,11 +205,13 @@ namespace HelicopterDoorsSelfTest
             // B3: cache
             int reads = DoorMeshes.Readbacks;
             var h2 = new Holder();
-            yield return SpawnKind(kind, pos + Vector3.right * 25f, h2);
+            yield return SpawnKind(kind, pos + Vector3.forward * 150f, h2);
             HeliDoor d2 = null;
             for (int f = 0; f < 30 && h2.Go; f++) { yield return null; d2 = h2.Go.GetComponent<HeliDoor>(); if (d2 && d2.Ready) break; }
             Check($"{tag} B3: a second helicopter shares the split", d2 && d2.Ready && d2.Entry == e && d2.Entry.Body == e.Body && DoorMeshes.Readbacks == reads && e.RefCount >= 2, $"readbacks {reads}->{DoorMeshes.Readbacks}, refcount {e.RefCount}");
             DestroyVehicle(h2.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
 
             // D: open and closed pictures
             yield return Shots(kind, d, "open");
@@ -296,6 +301,7 @@ namespace HelicopterDoorsSelfTest
             bool eq = PinEqual(rbA, rbB, out string eqText);
             Check($"{tag} B4: pin equals the untouched twin", eq, $"{eqText}; A {PinText(rbA)}; B {PinText(rbB)}");
             Vector3 parkedOrig = d.ParkedBox ? d.ParkedBox.center : Vector3.zero;
+            Vector3 parkedOrigBody = d.ParkedBox ? BoxCentreBody(d.ParkedBox, body) : Vector3.zero;
             if (kind.HasParkedBox) Check($"{tag} B4: Rescue parked box found", d.ParkedBox);
             if (kind.HasBox) Check($"{tag} B4: Big door box made, disabled before the close", d.BigBox && !d.BigBox.enabled && d.BigBox.gameObject.layer == LayerMask.NameToLayer("Vehicle"));
 
@@ -334,8 +340,8 @@ namespace HelicopterDoorsSelfTest
             if (kind.HasParkedBox && d.ParkedBox)
             {
                 var c = BoxCentreBody(d.ParkedBox, body);
-                var want = new Vector3(2.08f, 2.87f, -1.50f);
-                Check($"{tag} B5: Rescue box centre within 1 cm of (2.08, 2.87, -1.50) body-local", (c - want).magnitude < 0.01f, $"{V(c)}");
+                var want = parkedOrigBody + e.SlideBody + e.TuckBody;
+                Check($"{tag} B5: Rescue box centre within 1 cm of its original centre + slide + tuck (body-local)", (c - want).magnitude < 0.01f, $"{V(c)} want {V(want)}");
             }
             eq = PinEqual(rbA, rbB, out eqText);
             Check($"{tag} B5: pin still equals A when shut", eq, eqText);
@@ -517,6 +523,178 @@ namespace HelicopterDoorsSelfTest
             UnityEngine.Object.Destroy(go);
             rb.MoveRotation(start); rb.rotation = start;
             yield return WaitFixed(3);
+        }
+
+
+        // ================================================================== stage 3: buttons (B11 to B13) and the button pictures
+
+        private static readonly FieldInfo NearbyField = AccessTools.Field(typeof(PlayerControllerInteractor), "nearbyAction");
+        private static readonly FieldInfo RequestingField = AccessTools.Field(typeof(PlayerControllerInteractor), "bRequestEnterExit");
+        private static readonly MethodInfo RequestEnterMethod = AccessTools.Method(typeof(PlayerControllerInteractor), "RequestEnter", new[] { typeof(IActionEnterExitInteract) });
+
+        private static object Nearby(PlayerController pc) => NearbyField.GetValue(pc.GetPlayerControllerInteractor());
+
+        /// <summary>The interactor's key path: the same checks its UpdateActions makes, then its private RequestEnter.</summary>
+        private static bool PressInteract(PlayerController pc)
+        {
+            var it = pc.GetPlayerControllerInteractor();
+            if (!it.IsActionEnterExitNear() || !it.IsAllowedToActionInteract() || (bool)RequestingField.GetValue(it)) return false;
+            RequestEnterMethod.Invoke(it, new[] { Nearby(pc) });
+            return true;
+        }
+
+        private static IEnumerator Targeted(ModInteractable h, ModPlayer p, PlayerController pc, float seconds, Outcome got)
+        {
+            got.Ok = false;
+            float t0 = Now;
+            while (Now - t0 < seconds)
+            {
+                var rc = pc.GetPlayerCharacter() ? pc.GetPlayerCharacter().GetRagdollController() : null;
+                if (rc && (!rc.IsActiveRagdoll() || rc.IsKnockedout())) rc.Wakeup(true);
+                if (h.IsTargetedBy(p)) { got.Ok = true; got.Seconds = Now - t0; yield break; }
+                yield return new WaitForSecondsRealtime(0.25f);
+            }
+        }
+
+        private static void PutPlayer(PlayerController pc, Vector3 feet, Vector3 facing)
+        {
+            var ch = pc.GetPlayerCharacter();
+            if (ch) ch.SetPlayerPositionAndRotation(feet, Quaternion.LookRotation(new Vector3(facing.x, 0f, facing.z)), true);
+        }
+
+        private static bool GroundBelow(Vector3 from, Transform ignoreRoot, out float y)
+        {
+            var hits = Physics.RaycastAll(from, Vector3.down, 6f, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (var h in hits)
+            {
+                if (h.collider.transform.IsChildOf(ignoreRoot)) continue;
+                var l = LayerMask.LayerToName(h.collider.gameObject.layer);
+                if (l == "Ragdoll" || l == "OnlyRagdoll") continue;
+                y = h.point.y; return true;
+            }
+            y = 0f; return false;
+        }
+
+        private IEnumerator KindRun3(Kind kind)
+        {
+            string tag = kind.Name;
+            var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
+            Check($"{tag} B11: a local player to press with", pc && p1 != null);
+            if (!pc || p1 == null) yield break;
+            var gp = GroundSpawn(_home + new Vector3(0f, 0f, -80f));
+            var ground = GroundBelowPoint(gp);
+            var h = new Holder();
+            yield return SpawnKind(kind, ground + Vector3.up * 0.05f, h);
+            if (!h.Go) { Check($"{tag} B11: spawned", false); yield break; }
+            var ready = new Outcome();
+            yield return WaitReady(h.Go, ready);
+            var d = h.Go.GetComponent<HeliDoor>();
+            Check($"{tag} B11: set up", ready.Ok);
+            if (!ready.Ok) { DestroyVehicle(h.Go); yield break; }
+            Wake(h.Go);
+            yield return WaitPinned(d, 10f);
+            Check($"{tag} B11: pinned", d.Pinned);
+            float t0 = Now;
+            while ((d.ButtonIn == null || d.ButtonOut == null) && Now - t0 < 30f) yield return null;
+            Check($"{tag} B11: door button art ready ({DoorButton.ArtKey})", DoorButton.ArtReady && d.ButtonIn != null && d.ButtonOut != null);
+            if (d.ButtonIn == null || d.ButtonOut == null) { DestroyVehicle(h.Go); yield break; }
+            yield return Frames(3);
+            var body = d.BodyTransform;
+            int veh = LayerMask.NameToLayer("Vehicle");
+            var specs = new[] { kind.Inside, kind.Outside };
+            var btns = new[] { d.ButtonIn, d.ButtonOut };
+            var names = new[] { "inside", "outside" };
+            for (int i = 0; i < 2; i++)
+            {
+                var b = btns[i]; var sp = specs[i];
+                Check($"{tag} B11 {names[i]}: root exists, cap stands off the plate by over 2 cm", b.Root && b.CapOffset() > 0.02f, $"{b.CapOffset():F3} m");
+                float off = (b.BackFaceBody() - sp.WallPoint).magnitude;
+                Check($"{tag} B11 {names[i]}: plate back face within 1 mm of the wall point", off < 0.001f, $"{off * 1000f:F2} mm");
+                float face = Vector3.Angle(body.InverseTransformDirection(b.Plate.TransformDirection((b.Cap.position - b.Plate.position).normalized)), sp.Facing);
+                Row(tag, $"{names[i]} cap points {face:F1} deg off the facing, back face {V(b.BackFaceBody())}, cap {V(body.InverseTransformPoint(b.Cap.position))}");
+                Check($"{tag} B11 {names[i]}: cap on layer Vehicle with a GrabInteract", b.Cap.gameObject.layer == veh && b.Grab);
+                var it = b.Interactable;
+                Check($"{tag} B11 {names[i]}: F interaction active, no error, range 0.8", it != null && it.Active && it.Error == null && it.PriorityRange.HasValue && Mathf.Abs(it.PriorityRange.Value - 0.8f) < 1e-4f, it != null ? it.ToString() : "none");
+                foreach (var eg in b.EasyGrabs)
+                {
+                    var ov = Startup.EasyGrabOverrideRef != null ? Startup.EasyGrabOverrideRef(eg) : null;
+                    Check($"{tag} B11 {names[i]}: EasyPlayerGrab override null or inside its own plate", ov == null || ov.IsChildOf(b.Plate), ov ? ov.name : "null");
+                }
+                Row(tag, $"{names[i]} button: {b.EasyGrabs.Length} EasyPlayerGrab kept, {b.Stripped} components stripped, {b.Boxes.Count} boxes enabled={b.Boxes.All(x => x && x.enabled)}");
+            }
+            Check($"{tag} B11: no HeliDoors.Staging object left", GameObject.Find("HeliDoors.Staging") == null);
+
+            // D: button pictures, door shut
+            d.SetClosed(true, false);
+            yield return Frames(3);
+            for (int i = 0; i < 2; i++)
+            {
+                var sp = specs[i];
+                var wall = body.TransformPoint(sp.WallPoint);
+                var outDir = body.TransformDirection(sp.Facing);
+                var side = Vector3.Cross(Vector3.up, outDir).normalized;
+                yield return Snap($"{tag}-btn-{names[i]}-close", wall + outDir * 0.9f + side * 0.25f + Vector3.up * 0.15f, wall + outDir * 0.05f, 50f);
+                yield return Snap($"{tag}-btn-{names[i]}-mid", wall + outDir * 2.4f + side * 0.9f + Vector3.up * 0.4f, wall, 55f);
+            }
+            d.SetClosed(false, false);
+            yield return Frames(3);
+
+            // B12: grab
+            var hand = pc.GetPlayerCharacter() ? pc.GetPlayerCharacter().GetComponentsInChildren<RagdollHandJoint>(true).FirstOrDefault() : null;
+            Check($"{tag} B12: a hand joint to grab with", hand);
+            if (hand)
+            {
+                bool before = d.Closed;
+                bool err = false;
+                try { d.ButtonIn.Grab.OnPlayerArmGrab(pc.GetPlayerCharacter(), hand); } catch (Exception e) { err = true; Row("err", "grab: " + e); }
+                yield return Frames(2);
+                var anim = d.ButtonIn.Root.GetComponent<Animation>();
+                Check($"{tag} B12: grab flips the state, plays the press, no exception", !err && d.Closed != before && anim.isPlaying, $"closed {before} -> {d.Closed}, playing {anim.isPlaying}");
+                bool mid = d.Closed;
+                try { d.ButtonOut.Grab.OnPlayerArmGrab(pc.GetPlayerCharacter(), hand); } catch (Exception) { }
+                yield return Frames(2);
+                Check($"{tag} B12: a second grab within 2 s is refused (either button)", !d.ButtonIn.Grab.IsGrabbable() && !d.ButtonOut.Grab.IsGrabbable() && d.Closed == mid);
+                yield return UntilNotMoving(d, 4f);
+                yield return Wait(2.2f);
+            }
+
+            // B13: F, inside then outside
+            for (int i = 0; i < 2; i++)
+            {
+                var b = btns[i]; var sp = specs[i];
+                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.40f);
+                float y;
+                if (i == 0) y = body.TransformPoint(new Vector3(0f, FloorTop(kind), 0f)).y + 0.02f;
+                else if (!GroundBelow(stand + Vector3.up * 0.5f, d.transform, out y)) { Check($"{tag} B13 {names[i]}: ground found below the standing spot", false); continue; }
+                else y += 0.02f;
+                PutPlayer(pc, new Vector3(stand.x, y, stand.z), -body.TransformDirection(sp.Facing));
+                var got = new Outcome();
+                yield return Targeted(b.Interactable, p1, pc, 8f, got);
+                var hp = pc.GetPlayerTransform().position;
+                float flat = new Vector2(hp.x - b.Cap.position.x, hp.z - b.Cap.position.z).magnitude;
+                Check($"{tag} B13 {names[i]}: standing beside it, F targets it", got.Ok, $"flat {flat:F2} m, hips {hp.y - y:F2} m up, nearby {(Nearby(pc) is Component nc && nc ? nc.gameObject.name : "none")}");
+                if (!got.Ok) continue;
+                bool isCap = Nearby(pc) is Component c2 && c2 && c2.gameObject == b.Cap.gameObject;
+                Check($"{tag} B13 {names[i]}: the interactor's target is the cap", isCap);
+                bool wasClosed = d.Closed;
+                string prompt = b.PromptText;
+                Check($"{tag} B13 {names[i]}: prompt reads '{(wasClosed ? "Open door" : "Close door")}'", prompt == (wasClosed ? "Open door" : "Close door"), prompt);
+                bool went = PressInteract(pc);
+                yield return Frames(2);
+                Check($"{tag} B13 {names[i]}: F flips the state", went && d.Closed != wasClosed, $"key {went}, closed {wasClosed} -> {d.Closed}");
+                yield return UntilNotMoving(d, 4f);
+                yield return Wait(1.2f);
+            }
+            PutPlayer(pc, _home, Vector3.forward);
+            DestroyVehicle(h.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+        }
+
+        private static Vector3 GroundBelowPoint(Vector3 p)
+        {
+            return Physics.Raycast(p + Vector3.up * 2f, Vector3.down, out var hit, 20f, ~0, QueryTriggerInteraction.Ignore) ? hit.point : p - Vector3.up * 1.5f;
         }
 
         // ================================================================== pictures
