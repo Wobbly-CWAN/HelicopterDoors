@@ -23,7 +23,7 @@ namespace HelicopterDoorsSelfTest
     public class SelfTest : SelfTestPlugin
     {
         protected override float SettleSeconds => 15f;
-        protected override float SectionLimit => 1500f;
+        protected override float SectionLimit => 2400f;
 
         private static void Row(string kind, string s) => Info("HD|" + kind + "|" + s);
         private static string V(Vector3 v) => $"{v.x:F3},{v.y:F3},{v.z:F3}";
@@ -74,6 +74,8 @@ namespace HelicopterDoorsSelfTest
             Row("player", "pos=" + V(_home));
             yield return Guard("Big", KindRun(Fit.Big, _home + Vector3.up * 30f), 500);
             yield return Guard("Rescue", KindRun(Fit.Rescue, _home + Vector3.up * 30f + Vector3.forward * 150f), 500);
+            yield return Guard("Big colliders and motion", KindRun2(Fit.Big), 600);
+            yield return Guard("Rescue colliders and motion", KindRun2(Fit.Rescue), 600);
         }
 
         private static Vector3 _home;
@@ -218,6 +220,303 @@ namespace HelicopterDoorsSelfTest
             DestroyVehicle(go);
             yield return Frames(10);
             yield return new WaitForSecondsRealtime(5f);
+        }
+
+
+        // ================================================================== stage 2: pin, motion, colliders, blocking, destroy
+
+        private static Vector3 GroundSpawn(Vector3 around)
+        {
+            var from = around + Vector3.up * 60f;
+            return Physics.Raycast(from, Vector3.down, out var hit, 200f, ~0, QueryTriggerInteraction.Ignore) ? hit.point + Vector3.up * 1.5f : around;
+        }
+
+        private static IEnumerator WaitReady(GameObject go, Outcome result)
+        {
+            HeliDoor d = null;
+            for (int f = 0; f < 60 && go; f++) { yield return null; d = go.GetComponent<HeliDoor>(); if (d && d.Ready) break; }
+            result.Ok = d && d.Ready; result.Data = null;
+            if (result.Ok) result.Detail = "ok";
+        }
+
+        private static void Wake(GameObject go)
+        {
+            foreach (var v in go.GetComponentsInChildren<VehicleSceneCollidersPerformance>(true)) v.WakeUp();
+        }
+
+        private static IEnumerator WaitPinned(HeliDoor d, float seconds)
+        {
+            float t0 = Now;
+            while (d && !d.Pinned && Now - t0 < seconds) yield return null;
+        }
+
+        private static string PinText(Rigidbody rb) => $"com {V(rb.centerOfMass)} inertia {V(rb.inertiaTensor)} rot {rb.inertiaTensorRotation.eulerAngles}";
+
+        private static bool PinEqual(Rigidbody a, Rigidbody b, out string detail)
+        {
+            float dc = (a.centerOfMass - b.centerOfMass).magnitude, di = (a.inertiaTensor - b.inertiaTensor).magnitude, dr = Quaternion.Angle(a.inertiaTensorRotation, b.inertiaTensorRotation);
+            detail = $"dCom {dc:E1}, dInertia {di:E1}, dRot {dr:F4} deg";
+            return dc < 1e-4f && di < 1e-4f && dr < 0.01f;
+        }
+
+        private static Vector3 BoxCentreBody(BoxCollider b, Transform body) => body.InverseTransformPoint(b.transform.TransformPoint(b.center));
+
+        private IEnumerator UntilNotMoving(HeliDoor d, float seconds)
+        {
+            float t0 = Now;
+            while (d && (d.Moving || !Mathf.Approximately(d.T, d.Closed ? 1f : 0f)) && Now - t0 < seconds) yield return null;
+        }
+
+        private IEnumerator KindRun2(Kind kind)
+        {
+            string tag = kind.Name;
+            var pc = LocalPc();
+            var ground = GroundSpawn(_home + new Vector3(0f, 0f, -40f));
+
+            // ---- B4: pin. Twin A is untouched (its HeliDoor is destroyed in the spawn callback, before Start); B is under test.
+            var hA = new Holder(); var hB = new Holder();
+            yield return SpawnKind(kind, ground, hA, nb => { var hd = nb ? nb.GetComponent<HeliDoor>() : null; if (hd) UnityEngine.Object.DestroyImmediate(hd); });
+            yield return SpawnKind(kind, ground + Vector3.right * 20f, hB);
+            if (!hA.Go || !hB.Go) { Check($"{tag} B4: twins spawned", false); yield break; }
+            var ready = new Outcome();
+            yield return WaitReady(hB.Go, ready);
+            var d = hB.Go.GetComponent<HeliDoor>();
+            Check($"{tag} B4: B set up", ready.Ok);
+            if (!ready.Ok) yield break;
+            var e = d.Entry; var body = d.BodyTransform;
+            var aBodyMf = hA.Go.GetComponentsInChildren<MeshFilter>(true).FirstOrDefault(m => m.name == "Body");
+            bool aClean = aBodyMf && aBodyMf.sharedMesh && aBodyMf.sharedMesh.name == "Body" && aBodyMf.sharedMesh.vertexCount == kind.VertexCount
+                && !hA.Go.GetComponentsInChildren<Transform>(true).Any(t => t.name.StartsWith("HeliDoors."));
+            Check($"{tag} B4: twin A is untouched (source Body mesh, no HeliDoors children)", aClean);
+            Wake(hA.Go); Wake(hB.Go);
+            yield return WaitPinned(d, 10f);
+            Check($"{tag} B4: B pinned", d.Pinned, d.Pinned ? "" : $"colliders root {(d.CollidersRoot ? d.CollidersRoot.gameObject.activeInHierarchy.ToString() : "none")}");
+            if (!d.Pinned) yield break;
+            var rbA = hA.Go.GetComponent<Rigidbody>(); var rbB = hB.Go.GetComponent<Rigidbody>();
+            bool eq = PinEqual(rbA, rbB, out string eqText);
+            Check($"{tag} B4: pin equals the untouched twin", eq, $"{eqText}; A {PinText(rbA)}; B {PinText(rbB)}");
+            Vector3 parkedOrig = d.ParkedBox ? d.ParkedBox.center : Vector3.zero;
+            if (kind.HasParkedBox) Check($"{tag} B4: Rescue parked box found", d.ParkedBox);
+            if (kind.HasBox) Check($"{tag} B4: Big door box made, disabled before the close", d.BigBox && !d.BigBox.enabled && d.BigBox.gameObject.layer == LayerMask.NameToLayer("Vehicle"));
+
+            // ---- B5: close
+            Sync.HostToggle(d, 1, null);
+            float t0 = Now;
+            while (d.T < 0.25f && Now - t0 < 3f) yield return null;
+            bool part = d.T > 0f && d.T < SlideEndOf() && d.Moving;
+            if (kind.HasBox) part &= d.BigBox.enabled && (d.BigBox.transform.localPosition - BigRest(d, 0f)).sqrMagnitude > 1e-6f && (d.BigBox.transform.localPosition - BigRest(d, 1f)).sqrMagnitude > 1e-6f;
+            Check($"{tag} B5: part way through the slide{(kind.HasBox ? " (Big collider on, sweeping)" : "")}", part, $"T {d.T:F2}");
+            // B6: tuck
+            t0 = Now;
+            while ((d.T < 0.72f || d.T > 0.98f) && d.T < 1f && Now - t0 < 3f) yield return null;
+            HeliDoor.Phases(d.T, out float s6, out float k6);
+            bool tween = k6 > 0f && k6 < 1f && d.DoorMf.sharedMesh == d.TweenMesh && d.TweenMesh;
+            bool between = false; string vtx = "";
+            if (tween)
+            {
+                var v0 = d.TweenMesh.vertices[0]; var a = e.OpenPos[0]; var b = e.FitPos[0];
+                float tol = 0.002f;
+                between = v0.x >= Mathf.Min(a.x, b.x) - tol && v0.x <= Mathf.Max(a.x, b.x) + tol && v0.y >= Mathf.Min(a.y, b.y) - tol && v0.y <= Mathf.Max(a.y, b.y) + tol && v0.z >= Mathf.Min(a.z, b.z) - tol && v0.z <= Mathf.Max(a.z, b.z) + tol;
+                vtx = $"v0 {V(v0)} open {V(a)} fit {V(b)}";
+            }
+            Check($"{tag} B6: during the tuck the door is the tween mesh, its first vertex between open and fitted", tween && between, $"T {d.T:F2} k {k6:F2} {vtx}");
+            yield return UntilNotMoving(d, 4f);
+            yield return Wait(0.3f);
+            bool shut = d.T == 1f && d.DoorMf.sharedMesh == e.Fitted && d.DoorMf.transform.localPosition == Vector3.zero && (!d.HangersGo || !d.HangersGo.activeSelf);
+            Check($"{tag} B5: shut: T 1, fitted mesh, door at its own origin{(kind.HasHangers ? ", hangers hidden" : "")}", shut, $"T {d.T:F3}");
+            if (kind.HasBox)
+            {
+                var bb = d.BigBox;
+                var want = body.TransformPoint(kind.BoxCentre);
+                Check($"{tag} B5: Big box on, layer Vehicle, under Colliders, world centre within 1 cm of the table", bb.enabled && bb.gameObject.layer == LayerMask.NameToLayer("Vehicle") && bb.transform.parent == d.CollidersRoot && (bb.bounds.center - want).magnitude < 0.01f,
+                    $"enabled {bb.enabled} layer {LayerMask.LayerToName(bb.gameObject.layer)} off {(bb.bounds.center - want).magnitude:F4} m");
+            }
+            if (kind.HasParkedBox && d.ParkedBox)
+            {
+                var c = BoxCentreBody(d.ParkedBox, body);
+                var want = new Vector3(2.08f, 2.87f, -1.50f);
+                Check($"{tag} B5: Rescue box centre within 1 cm of (2.08, 2.87, -1.50) body-local", (c - want).magnitude < 0.01f, $"{V(c)}");
+            }
+            eq = PinEqual(rbA, rbB, out eqText);
+            Check($"{tag} B5: pin still equals A when shut", eq, eqText);
+
+            // ---- B7: open. The Big box goes off in the same frame.
+            yield return Wait(1.1f);
+            Sync.HostToggle(d, 1, null);
+            bool offAtOnce = !kind.HasBox || !d.BigBox.enabled;
+            Check($"{tag} B7: opening switches the Big box off in the same frame", offAtOnce);
+            yield return UntilNotMoving(d, 4f);
+            yield return Wait(0.3f);
+            bool open = d.T == 0f && d.DoorMf.sharedMesh == e.Door && d.DoorMf.transform.localPosition == Vector3.zero && (!d.HangersGo || d.HangersGo.activeSelf);
+            Check($"{tag} B7: open: T 0, open mesh, door at its own origin{(kind.HasHangers ? ", hangers back" : "")}", open, $"T {d.T:F3}");
+            if (kind.HasParkedBox && d.ParkedBox) Check($"{tag} B7: Rescue box back at its original centre", (d.ParkedBox.center - parkedOrig).magnitude < 1e-4f, $"{V(d.ParkedBox.center)} vs {V(parkedOrig)}");
+            eq = PinEqual(rbA, rbB, out eqText);
+            Check($"{tag} B7: pin still equals A when open", eq, eqText);
+
+            // ---- B8: throttle
+            yield return Wait(1.1f);
+            bool before = d.Closed;
+            Sync.HostToggle(d, 1, null);
+            yield return Wait(0.1f);
+            Sync.HostToggle(d, 1, null);
+            Check($"{tag} B8: two toggles 0.1 s apart change the state once", d.Closed == !before, $"closed {before} -> {d.Closed}");
+            yield return UntilNotMoving(d, 4f);
+            DestroyVehicle(hA.Go);
+
+            // ---- B16: destroy mid-slide, on this B (it is shut now; open it and destroy at T about 0.4)
+            yield return Wait(1.1f);
+            var errors = new List<string>();
+            Application.LogCallback cb = (msg, stack, type) =>
+            {
+                if ((type == LogType.Exception || type == LogType.Error) && ((msg ?? "").Contains("HelicopterDoors") || (stack ?? "").Contains("HelicopterDoors"))) errors.Add(msg);
+            };
+            Application.logMessageReceived += cb;
+            uint id = d.Id; int refs0 = e.RefCount;
+            Sync.HostToggle(d, 1, null);
+            t0 = Now;
+            while (d.T > 0.6f && d.T < 1f && Now - t0 < 3f) yield return null; // opening from shut: T falls from 1
+            float tAt = d.T;
+            DestroyVehicle(hB.Go);
+            yield return Wait(6f);
+            Application.logMessageReceived -= cb;
+            Check($"{tag} B16: destroyed mid-slide (T {tAt:F2}): no exception naming HelicopterDoors", errors.Count == 0, string.Join(" | ", errors.Take(3)));
+            Check($"{tag} B16: registry no longer holds the id, the mesh refcount dropped", !Sync.Registry.ContainsKey(id) && e.RefCount < refs0, $"registered {Sync.Registry.ContainsKey(id)}, refcount {refs0} -> {e.RefCount}");
+
+            // ---- fresh helicopter 30 m up: D mid-motion shots, then B9 and B10
+            var air = _home + Vector3.up * 30f + Vector3.forward * (kind == Fit.Big ? 0f : 150f) + Vector3.right * 40f;
+            var hC = new Holder();
+            yield return SpawnKind(kind, air, hC);
+            if (!hC.Go) { Check($"{tag} B9: air copy spawned", false); yield break; }
+            yield return WaitReady(hC.Go, ready);
+            var dc = hC.Go.GetComponent<HeliDoor>();
+            if (!ready.Ok) { Check($"{tag} B9: air copy set up", false); yield break; }
+            Wake(hC.Go);
+            yield return WaitPinned(dc, 10f);
+            Check($"{tag} B9: air copy pinned", dc.Pinned);
+            if (!dc.Pinned) { DestroyVehicle(hC.Go); yield break; }
+
+            // D: mid-slide and mid-tuck, frozen with timeScale 0 so all four views show the same pose
+            Sync.HostToggle(dc, 1, null);
+            t0 = Now;
+            while (dc.T < 0.40f && Now - t0 < 3f) yield return null;
+            Time.timeScale = 0f;
+            float tSlide = dc.T;
+            yield return Shots(kind, dc, "mid-slide");
+            Time.timeScale = 1f;
+            t0 = Now;
+            while (dc.T < 0.85f && Now - t0 < 3f) yield return null;
+            Time.timeScale = 0f;
+            float tTuck = dc.T;
+            yield return Shots(kind, dc, "mid-tuck");
+            Time.timeScale = 1f;
+            Row(tag, $"mid shots at T {tSlide:F2} and {tTuck:F2}");
+            yield return UntilNotMoving(dc, 4f);
+            yield return Wait(0.3f);
+
+            yield return BlockingTests(kind, dc);
+
+            DestroyVehicle(hC.Go);
+            yield return Frames(10);
+            yield return new WaitForSecondsRealtime(5f);
+        }
+
+        private static float SlideEndOf() => HeliDoor.SlideEnd;
+
+        /// <summary>The Big box's local position (in Colliders space) when the slide progress is s.</summary>
+        private static Vector3 BigRest(HeliDoor d, float s) => d.CollidersRoot.InverseTransformVector(d.BodyTransform.TransformVector(d.Entry.SlideBody * (s - 1f)));
+
+        private static int ReachMask()
+        {
+            int dyn = LayerMask.NameToLayer("DynamicObject"), rag = LayerMask.NameToLayer("Ragdoll"), m = 0;
+            for (int l = 0; l < 32; l++)
+                if ((dyn >= 0 && !Physics.GetIgnoreLayerCollision(l, dyn)) || (rag >= 0 && !Physics.GetIgnoreLayerCollision(l, rag))) m |= 1 << l;
+            return m;
+        }
+
+        // Body-local floor top and the opening's centre z (the collider gap's centre for Big), from the plan's section 12.
+        private static float FloorTop(Kind k) => k == Fit.Big ? 0.81f : 1.33f;
+        private static float OpeningZ(Kind k) => k == Fit.Big ? 0.335f : -1.50f;
+        private static float WallOuter(Kind k) => k == Fit.Big ? 1.78f : 2.27f;
+
+        private IEnumerator BlockingTests(Kind kind, HeliDoor d)
+        {
+            string tag = kind.Name;
+            var body = d.BodyTransform; var root = d.transform;
+            int vehicle = LayerMask.NameToLayer("Vehicle"), dyn = LayerMask.NameToLayer("DynamicObject"), rag = LayerMask.NameToLayer("Ragdoll");
+            Check($"{tag} B9: layer 15 collides with DynamicObject and Ragdoll", !Physics.GetIgnoreLayerCollision(vehicle, dyn) && !Physics.GetIgnoreLayerCollision(vehicle, rag), $"vehicle layer {vehicle}, dyn {dyn}, rag {rag}");
+            int mask = ReachMask();
+            Vector3 origin = body.TransformPoint(new Vector3(0f, FloorTop(kind) + 1.0f, OpeningZ(kind)));
+            var dir = body.right;
+            var ours = new HashSet<Collider>();
+            if (d.BigBox) ours.Add(d.BigBox);
+            if (d.ParkedBox) ours.Add(d.ParkedBox);
+
+            // closed
+            d.SetClosed(true, false);
+            yield return WaitFixed(3);
+            Physics.SyncTransforms();
+            string closedHit = "nothing";
+            bool hitOurs = false;
+            foreach (var h in Physics.SphereCastAll(origin, 0.25f, dir, 3f, mask, QueryTriggerInteraction.Ignore).OrderBy(x => x.distance))
+            {
+                if (!h.collider.transform.IsChildOf(root)) continue;
+                closedHit = $"{h.collider.name} at {h.distance:F2} m";
+                hitOurs = ours.Contains(h.collider);
+                break;
+            }
+            Check($"{tag} B9: shut, a sphere cast from the bay toward the opening hits {(kind.HasBox ? "the door box" : "the moved parked box")}", hitOurs, closedHit);
+
+            // open
+            d.SetClosed(false, false);
+            yield return WaitFixed(3);
+            Physics.SyncTransforms();
+            var vehHits = Physics.SphereCastAll(origin, 0.25f, dir, 3f, mask, QueryTriggerInteraction.Ignore).Where(h => h.collider.transform.IsChildOf(root)).OrderBy(x => x.distance).ToList();
+            Check($"{tag} B9: open, the same cast hits nothing of the vehicle", vehHits.Count == 0, vehHits.Count == 0 ? "" : $"{vehHits[0].collider.name} at {vehHits[0].distance:F2} m, {vehHits.Count} hits");
+
+            // B10: cargo stand-ins in a banked helicopter
+            yield return CargoTest(kind, d, false, true);
+            yield return CargoTest(kind, d, false, false);
+            yield return CargoTest(kind, d, true, true);
+            yield return CargoTest(kind, d, true, false);
+        }
+
+        private static IEnumerator WaitFixed(int n) { for (int i = 0; i < n; i++) yield return new WaitForFixedUpdate(); }
+
+        /// <summary>One cargo stand-in (cube or standing capsule) on the bay floor, the helicopter banked 50 degrees to the door side. shut: door closed, expect it to stay in; else open, expect it out.</summary>
+        private IEnumerator CargoTest(Kind kind, HeliDoor d, bool capsule, bool shut)
+        {
+            string tag = $"{kind.Name} B10 {(capsule ? "capsule" : "cube")} {(shut ? "shut" : "open")}";
+            var body = d.BodyTransform; var rb = d.GetComponent<Rigidbody>();
+            d.SetClosed(shut, false);
+            yield return WaitFixed(3);
+            var start = rb.rotation;
+            var local = capsule
+                ? new Vector3(kind == Fit.Big ? 1.07f : 1.48f, FloorTop(kind) + 0.81f, OpeningZ(kind))
+                : new Vector3(kind == Fit.Big ? 1.07f : 1.48f, FloorTop(kind) + 0.26f, OpeningZ(kind));
+            var go = new GameObject("HeliDoorsCargo");
+            go.layer = capsule ? LayerMask.NameToLayer("Ragdoll") : LayerMask.NameToLayer("DynamicObject");
+            go.transform.SetPositionAndRotation(body.TransformPoint(local), body.rotation);
+            if (capsule) { var cc = go.AddComponent<CapsuleCollider>(); cc.radius = 0.25f; cc.height = 1.6f; cc.direction = 1; }
+            else { var bc = go.AddComponent<BoxCollider>(); bc.size = Vector3.one * 0.5f; }
+            var crb = go.AddComponent<Rigidbody>(); crb.mass = capsule ? 60f : 20f;
+            yield return Wait(0.5f);
+
+            Vector3 sill = new Vector3(WallOuter(kind) - 0.2f, FloorTop(kind), OpeningZ(kind));
+            float y0 = body.TransformPoint(sill).y;
+            var target = Quaternion.AngleAxis(-50f, body.forward) * start;
+            int steps = Mathf.Max(1, Mathf.RoundToInt(2f / Time.fixedDeltaTime));
+            for (int i = 1; i <= steps; i++) { yield return new WaitForFixedUpdate(); rb.MoveRotation(Quaternion.Slerp(start, target, i / (float)steps)); }
+            int hold = Mathf.RoundToInt(2f / Time.fixedDeltaTime);
+            for (int i = 0; i < hold; i++) { yield return new WaitForFixedUpdate(); rb.MoveRotation(target); }
+            float y1 = body.TransformPoint(sill).y;
+            var lp = body.InverseTransformPoint(go.transform.position);
+            bool inside = lp.x < WallOuter(kind) && lp.y > FloorTop(kind) - 0.3f;
+            Row(kind.Name, $"{tag}: sill y {y0:F2} -> {y1:F2}, cargo body-local {V(lp)}");
+            Check($"{tag}: banking drops the door-side sill (the roll sign is right)", y1 < y0 - 0.2f, $"{y0:F2} -> {y1:F2}");
+            Check($"{tag}: the stand-in {(shut ? "stays in" : "ends outside")}", shut ? inside : !inside, $"body-local {V(lp)} (wall outer {WallOuter(kind):F2}, floor {FloorTop(kind):F2})");
+            UnityEngine.Object.Destroy(go);
+            rb.MoveRotation(start); rb.rotation = start;
+            yield return WaitFixed(3);
         }
 
         // ================================================================== pictures
