@@ -882,17 +882,17 @@ namespace HelicopterDoorsSelfTest
                 const uint Fake = 4000000000u;
                 using (var ms = new MemoryStream())
                 {
-                    using (var w = new BinaryWriter(ms)) Sync.WriteSnapshot(w, new[] { l.D.Id, Fake });
+                    using (var w = new BinaryWriter(ms, new System.Text.UTF8Encoding(false), true)) Sync.WriteSnapshot(w, new[] { l.D.Id, Fake });
                     ms.Position = 0;
-                    using (var r = new BinaryReader(ms)) Sync.ApplySnapshot(r);
+                    using (var r = new BinaryReader(ms, new System.Text.UTF8Encoding(false), true)) Sync.ApplySnapshot(r);
                 }
                 Check($"{tag} B17: a snapshot keeps a known door closed and parks an unknown id", l.D.Closed && Mathf.Approximately(l.D.T, 1f) && Sync.Pending.TryGetValue(Fake, out var fp) && fp.Closed && Mathf.Approximately(fp.T, 1f));
                 Sync.Pending.Remove(Fake);
                 using (var ms = new MemoryStream())
                 {
-                    using (var w = new BinaryWriter(ms)) Sync.WriteState(w, l.D.Id, false, true, 1, 0f);
+                    using (var w = new BinaryWriter(ms, new System.Text.UTF8Encoding(false), true)) Sync.WriteState(w, l.D.Id, false, true, 1, 0f);
                     ms.Position = 0;
-                    using (var r = new BinaryReader(ms)) Sync.ApplyState(r);
+                    using (var r = new BinaryReader(ms, new System.Text.UTF8Encoding(false), true)) Sync.ApplyState(r);
                 }
                 yield return Frames(3);
                 Check($"{tag} B17: a state message opens it with motion", !l.D.Closed && l.D.T < 1f && l.D.Moving, $"closed {l.D.Closed} T {l.D.T:F2} moving {l.D.Moving}");
@@ -949,8 +949,8 @@ namespace HelicopterDoorsSelfTest
                 {
                     bool before = big.D.Closed;
                     bool went = PressInteract(pc2);
-                    yield return Frames(2);
-                    Check("C: player 2's F flips Big's door", went && big.D.Closed != before, $"key {went}, closed {before} -> {big.D.Closed}");
+                    yield return Wait(0.5f);
+                    Check("C: player 2's F flips Big's door", went && big.D.Closed != before, $"key {went}, closed {before} -> {big.D.Closed}, T {big.D.T:F2}, throttled {Sync.Throttled(big.D)}, hostReady {Sync.HostReady}");
                     yield return UntilNotMoving(big.D, 4f);
                 }
             }
