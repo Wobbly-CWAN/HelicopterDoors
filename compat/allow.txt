@@ -1,0 +1,11 @@
+# Unity 2021.2+ mesh and buffer APIs (Readback.cs). Safe: Plugin.OnModLoaded checks Readback.Supported() (Application.unityVersion >= 2021.2) before anything that reaches them; 1.0.0.3 and 0.9.6.5 run Unity 2020.3.
+UnityEngine.Mesh::GetVertexAttributeOffset
+UnityEngine.Mesh::GetVertexBufferStride
+UnityEngine.Mesh::get_bindposeCount
+UnityEngine.Mesh::set_indexBufferTarget
+UnityEngine.Mesh::set_vertexBufferTarget
+UnityEngine.Mesh::get_indexBufferTarget
+UnityEngine.Mesh::get_vertexBufferTarget
+UnityEngine.Mesh::GetIndexBuffer
+UnityEngine.Mesh::GetVertexBuffer
+UnityEngine.GraphicsBuffer::get_target

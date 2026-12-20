@@ -1,0 +1,7 @@
+# Assembly|Type|kind|name|params (FullName, comma-separated; empty = none; * = any)
+# Patched by name: the attach point (Startup.Run, ModPatches.Group "helicopters"). Missing on a build: the group is off, the mod is off.
+Game|PlayerHelicopter|method|NetworkStart|HawkNetworking.HawkNetworkObject
+# Read and written by name (Startup.RenderersRef): the renderers the game recolours. Missing: the door matches the helicopter at spawn only.
+Game|PlayerVehicleCustomize|field|renderers|
+# Read and written by name (Startup.EasyGrabOverrideRef): where a copied button's hand target points. Missing: the component is stripped from the copy.
+Game|EasyPlayerGrab|field|overrideEasyGrabTransform|
