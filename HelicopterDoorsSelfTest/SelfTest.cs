@@ -21,7 +21,7 @@ namespace HelicopterDoorsSelfTest
     [BepInDependency("cwan.moddingtoolkit")]
     // Soft, so a mod that failed to load is a FAIL line here instead of a silent skip of the whole test.
     [BepInDependency("cwan.helicopterdoors", BepInDependency.DependencyFlags.SoftDependency)]
-    public class SelfTest : SelfTestPlugin
+    public partial class SelfTest : SelfTestPlugin
     {
         protected override float SettleSeconds => 15f;
         protected override float SectionLimit => 2400f;
@@ -47,7 +47,8 @@ namespace HelicopterDoorsSelfTest
             var world = new Outcome();
             yield return EnterWorld(SaveSlot.Value, world);
             if (!world.Ok) { Finish(); yield break; }
-            yield return Guard("world", WorldChecks());
+            bool media = Config.Bind("SelfTest", "Media", false, "Take the README/CWAN pictures instead of running the checks").Value;
+            yield return Guard("world", media ? MediaRun() : WorldChecks());
             Finish();
         }
 
@@ -67,6 +68,7 @@ namespace HelicopterDoorsSelfTest
             // A1
             Check("Helicopter Doors is on", Plugin.On, "Plugin.On");
             if (!Plugin.On) yield break;
+            if (Config.Bind("SelfTest", "Quick", false, "Stop after the 'is on' check (the Crossplay exe's log-line run)").Value) { Row("quick", "stopping after the on check"); yield break; }
 
             var pc = LocalPc();
             Check("a local player", pc && pc.GetPlayerTransform());
