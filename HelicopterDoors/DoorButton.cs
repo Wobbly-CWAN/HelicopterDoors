@@ -80,6 +80,7 @@ namespace HelicopterDoors
         internal EasyPlayerGrab[] EasyGrabs = new EasyPlayerGrab[0];
         internal int Stripped;
         private Animation _anim;
+        internal Vector3 UpLocal;     // plate-local unit axis that points up on the plate
         private Vector3 _thinLocal;   // plate-local unit axis, signed towards the cap
         private BoxCollider _plateBox;
 
@@ -150,7 +151,16 @@ namespace HelicopterDoors
             _thinLocal = axis * sign;
             Root.transform.localPosition = Vector3.zero; Root.transform.localRotation = Quaternion.identity;
             var outInRoot = Root.transform.InverseTransformDirection(Plate.TransformDirection(_thinLocal)).normalized;
-            Root.transform.localRotation = Quaternion.FromToRotation(outInRoot, _spec.Facing);
+            // up: of the two non-thin plate axes, the one most vertical in root space, signed up
+            Vector3 bestUp = Vector3.up; float bestY = -1f;
+            for (int k = 0; k < 3; k++)
+            {
+                if (k == ax) continue;
+                var a = Vector3.zero; a[k] = 1f;
+                var d = Root.transform.InverseTransformDirection(Plate.TransformDirection(a)).normalized;
+                if (Mathf.Abs(d.y) > bestY) { bestY = Mathf.Abs(d.y); UpLocal = d.y >= 0f ? a : -a; bestUp = d.y >= 0f ? d : -d; }
+            }
+            Root.transform.localRotation = Quaternion.LookRotation(_spec.Facing, Vector3.up) * Quaternion.Inverse(Quaternion.LookRotation(outInRoot, bestUp));
             // place: the plate box's back-face centre onto the wall point
             Root.transform.localPosition += _spec.WallPoint - BackFaceBody();
 

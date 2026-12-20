@@ -74,8 +74,8 @@ namespace HelicopterDoors
             OpenMinZ = -1.673f, OpenMaxZ = 0.774f, ExpectedSlide = 2.239f, Overlap = 0.025f,
             ShiftY = new[] { 0.79f, 1.506f, 2.447f, 3.369f }, ShiftX = new[] { 0.248f, 0.107f, 0.100f, 0.250f },
             HasBox = true, BoxCentre = new Vector3(1.67f, 2.06f, 0.335f), BoxSize = new Vector3(0.22f, 2.66f, 2.30f),
-            Inside = new ButtonSpec(new Vector3(1.78f, 1.70f, 1.95f), new Vector3(-1f, 0f, 0f)),
-            Outside = new ButtonSpec(new Vector3(2.04f, 1.10f, -1.20f), new Vector3(1f, 0f, 0f)),
+            Inside = new ButtonSpec(new Vector3(1.900f, 1.80f, 2.00f), new Vector3(-1f, 0f, 0f)),
+            Outside = new ButtonSpec(new Vector3(1.814f, 1.10f, -1.20f), new Vector3(0.944f, -0.330f, 0f)),
         };
 
         public static readonly Kind Rescue = new Kind
@@ -87,8 +87,8 @@ namespace HelicopterDoors
             OpenMinZ = -3.168f, OpenMaxZ = 0.182f, ExpectedSlide = 3.065f, Overlap = 0.025f,
             ShiftY = new[] { 0f }, ShiftX = new[] { -0.468f },
             HasParkedBox = true, ParkedCentre = new Vector3(2.55f, 2.87f, -4.56f), ParkedSize = new Vector3(0.37f, 3.38f, 3.35f),
-            Inside = new ButtonSpec(new Vector3(2.04f, 2.25f, -3.55f), new Vector3(-1f, 0f, 0f)),
-            Outside = new ButtonSpec(new Vector3(2.17f, 1.55f, 0.75f), new Vector3(1f, 0f, 0f)),
+            Inside = new ButtonSpec(new Vector3(2.089f, 2.45f, -3.55f), new Vector3(-1f, 0f, 0f)),
+            Outside = new ButtonSpec(new Vector3(1.975f, 1.60f, 0.75f), new Vector3(0.969f, -0.247f, 0f)),
         };
 
         public static readonly Kind[] All = { Big, Rescue };

@@ -79,6 +79,7 @@ namespace HelicopterDoorsSelfTest
             yield return Guard("Rescue colliders and motion", KindRun2(Fit.Rescue), 600);
             yield return Guard("Big buttons", KindRun3(Fit.Big), 600);
             yield return Guard("Rescue buttons", KindRun3(Fit.Rescue), 600);
+            DestroyTestFloor();
             yield return Guard("Big sync", KindRun4(Fit.Big), 600);
             yield return Guard("Rescue sync", KindRun4(Fit.Rescue), 600);
             yield return Guard("split-screen", SplitRun(), 600);
@@ -579,14 +580,41 @@ namespace HelicopterDoorsSelfTest
             y = 0f; return false;
         }
 
+        private static GameObject _testFloor;
+        private static void DestroyTestFloor() { if (_testFloor) UnityEngine.Object.Destroy(_testFloor); _testFloor = null; }
+
         private IEnumerator KindRun3(Kind kind)
+        {
+            try { yield return KindRun3Inner(kind); }
+            finally { DestroyTestFloor(); }
+        }
+
+        private IEnumerator KindRun3Inner(Kind kind)
         {
             string tag = kind.Name;
             var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
             Check($"{tag} B11: a local player to press with", pc && p1 != null);
             if (!pc || p1 == null) yield break;
-            var gp = GroundSpawn(_home + new Vector3(0f, 0f, -80f));
-            var ground = GroundBelowPoint(gp);
+            DestroyTestFloor();
+            int floorLayer = Physics.Raycast(_home + Vector3.up * 2f, Vector3.down, out var fh, 20f, ~0, QueryTriggerInteraction.Ignore) ? fh.collider.gameObject.layer : 0;
+            var fc = _home + new Vector3(0f, 40f, -80f);
+            bool clear = false; string clearDetail = "";
+            for (int tries = 0; tries < 4 && !clear; tries++)
+            {
+                var hits = Physics.OverlapBox(fc + Vector3.up * 6.1f, new Vector3(20f, 6f, 20f), Quaternion.identity, ~0, QueryTriggerInteraction.Ignore)
+                    .Where(c => !(pc.GetPlayerCharacter() && c.transform.IsChildOf(pc.GetPlayerCharacter().transform))).ToList();
+                if (hits.Count == 0) { clear = true; clearDetail = $"floor top y {fc.y:F1}"; break; }
+                clearDetail = "blocked by " + string.Join(", ", hits.Take(3).Select(c => c.name));
+                fc += Vector3.up * 20f;
+            }
+            Check($"{tag} B11: a clear flat test floor", clear, clearDetail);
+            if (!clear) yield break;
+            _testFloor = new GameObject("HD.TestFloor");
+            _testFloor.transform.position = fc;
+            _testFloor.layer = floorLayer;
+            var fbox = _testFloor.AddComponent<BoxCollider>(); fbox.center = new Vector3(0f, -0.5f, 0f); fbox.size = new Vector3(40f, 1f, 40f);
+            yield return Frames(2);
+            var ground = fc;
             var h = new Holder();
             yield return SpawnKind(kind, ground + Vector3.up * 0.05f, h);
             if (!h.Go) { Check($"{tag} B11: spawned", false); yield break; }
@@ -616,6 +644,12 @@ namespace HelicopterDoorsSelfTest
                 Check($"{tag} B11 {names[i]}: plate back face within 1 mm of the wall point", off < 0.001f, $"{off * 1000f:F2} mm");
                 float face = Vector3.Angle(body.InverseTransformDirection(b.Plate.TransformDirection((b.Cap.position - b.Plate.position).normalized)), sp.Facing);
                 Row(tag, $"{names[i]} cap points {face:F1} deg off the facing, back face {V(b.BackFaceBody())}, cap {V(body.InverseTransformPoint(b.Cap.position))}");
+                var upBody = body.InverseTransformDirection(b.Plate.TransformDirection(b.UpLocal));
+                var wantUp = Vector3.ProjectOnPlane(Vector3.up, sp.Facing);
+                float upAng = Vector3.Angle(upBody, wantUp);
+                Check($"{tag} B11 {names[i]}: plate upright", upAng < 1f, $"{upAng:F2} deg");
+                var pbox = b.Plate.GetComponent<BoxCollider>() ?? b.Plate.GetComponentInChildren<BoxCollider>(true);
+                Row(tag, $"{names[i]} plate box size {(pbox ? V(pbox.size) : "none")}");
                 Check($"{tag} B11 {names[i]}: cap on layer Vehicle with a GrabInteract", b.Cap.gameObject.layer == veh && b.Grab);
                 var it = b.Interactable;
                 Check($"{tag} B11 {names[i]}: F interaction active, no error, range 0.8", it != null && it.Active && it.Error == null && it.PriorityRange.HasValue && Mathf.Abs(it.PriorityRange.Value - 0.8f) < 1e-4f, it != null ? it.ToString() : "none");
@@ -666,7 +700,7 @@ namespace HelicopterDoorsSelfTest
             for (int i = 0; i < 2; i++)
             {
                 var b = btns[i]; var sp = specs[i];
-                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * (i == 0 ? 0.40f : 0.65f));
+                var stand = body.TransformPoint(sp.WallPoint + sp.Facing * 0.65f);
                 float y;
                 if (i == 0) y = body.TransformPoint(new Vector3(0f, FloorTop(kind), 0f)).y + 0.02f;
                 else if (!GroundBelow(stand + Vector3.up * 0.5f, d.transform, out y)) { Check($"{tag} B13 {names[i]}: ground found below the standing spot", false); continue; }
@@ -777,6 +811,7 @@ namespace HelicopterDoorsSelfTest
 
         private IEnumerator KindRun4(Kind kind)
         {
+            DestroyTestFloor();
             string tag = kind.Name;
             var pc = LocalPc(); var p1 = Net.PlayerFor(pc);
             Check($"{tag} B14: a local player", pc && p1 != null);
